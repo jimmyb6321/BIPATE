@@ -2,7 +2,7 @@ function EEG = loadData_max(cfg_full)
 
 % Author: James Barlow
 % Created: 05/04/2026
-% Last updated: 10/25/2026
+% Last updated: 11/24/2026
 
 % Loads a recording (.mff folder, .set, .edf, .eeg/.vhdr, .nxe) or a resume file, starts the processing log,
 % and saves it as the raw .set
@@ -136,8 +136,9 @@ end
 
 % IN:  EEG = just-loaded EEGLAB struct; srcFile = the file it came from (char, may be empty)
 % OUT: EEG with (1) EDF+ annotations as events when the reader brought none (pop_biosig skips them;
-%      read with MATLAB's edfread, Signal Processing Toolbox) and (2) "empty"-type events removed (the
-%      BrainVision New Segment marker and EDF data-record markers come in with that type)
+%      read with MATLAB's edfread, Signal Processing Toolbox) and (2) events with no type removed: "empty" or
+%      blank text (EDF data-record markers) or a NaN/empty numeric type (pop_fileio gives the BrainVision
+%      New Segment marker NaN when its description is empty), see isEmptyEventType
 function EEG = tidyEvents(EEG, srcFile)
 [~, ~, ext] = fileparts(char(srcFile));
 if strcmpi(ext, '.edf') && isempty(EEG.event) && exist('edfread', 'file')
@@ -156,10 +157,24 @@ if strcmpi(ext, '.edf') && isempty(EEG.event) && exist('edfread', 'file')
     end
 end
 if ~isempty(EEG.event)
-    isEmptyType = cellfun(@(t) strcmpi(char(string(t)), 'empty'), {EEG.event.type});
+    isEmptyType = cellfun(@isEmptyEventType, {EEG.event.type});   % 1 x nEvents logical
     EEG.event(isEmptyType) = [];
 end
 EEG = eeg_checkset(EEG, 'eventconsistency');
+end
+
+% IN:  t = one event's .type (text, number, or empty)
+% OUT: tf = true when the type carries no name: 'empty', blank or <missing> text, or a numeric type that is
+%      empty or NaN. Real numeric codes (e.g. 1, 255) are kept.
+function tf = isEmptyEventType(t)
+if isnumeric(t) || islogical(t)
+    tf = isempty(t) || all(isnan(double(t(:))));
+elseif ischar(t) || isstring(t)
+    s = strtrim(string(t));
+    tf = isempty(s) || all(ismissing(s) | s == "" | strcmpi(s, 'empty'));
+else
+    tf = false;
+end
 end
 
 % IN:  EEG = just-loaded set; srcFile = the file it came from
@@ -180,8 +195,10 @@ end
 
 % IN:  parts = cellstr of .mff folders from one session (any order)
 % OUT: EEG = the recordings joined end to end in recording order (info.xml recordTime), with a boundary event
-%      at each join; the time between recordings is not kept as data. Every part must have the same channels
-%      and sampling rate.
+%      at each join; the time between recordings is not kept as data. Every part must have the same sampling
+%      rate. A channel only some parts have (e.g. ECG not recorded in one part) is added to the others as a flat
+%      line of zeros, see padMissingChans.
+%          EEG.etc.mffPaddedChans = struct array (.folder, .labels) of the flat channels added (empty if none)
 %          EEG.etc.mffFolder = the first recording (recording start, video sync)
 %          EEG.etc.mffFolders = all recordings in order
 %          EEG.etc.mffPartStartSec = where each recording starts in the joined data (s; first = 0)
@@ -200,6 +217,7 @@ end
 [starts, order] = sort(starts);
 parts = parts(order);
 recs = recs(order);
+[recs, padded] = padMissingChans(recs, parts);   % same channel list, same order, in every part
 for k = 2:n
     if recs{k}.srate ~= recs{1}.srate || ~isequal({recs{k}.chanlocs.labels}, {recs{1}.chanlocs.labels})
         error('Cannot join %s to %s: different channels or sampling rate.', parts{k}, parts{1});
@@ -220,7 +238,54 @@ EEG.etc.mffFolder = parts{1};
 EEG.etc.mffFolders = parts;
 EEG.etc.mffPartStartSec = partStart / EEG.srate;
 EEG.etc.mffPartRecordTime = cellstr(string(starts, 'yyyy-MM-dd HH:mm:ss'));
+EEG.etc.mffPaddedChans = padded;
 EEG.etc.mffJoinNote = sprintf('Joined %d .mff recordings in recording order (first at %s; then %s)', n, ...
     char(string(starts(1), 'HH:mm:ss')), strjoin(gapText, '; '));
+for p = 1:numel(padded)   % say in the log which flat channels were made up, and where
+    [~, pName, pExt] = fileparts(padded(p).folder);
+    EEG.etc.mffJoinNote = sprintf('%s; flat (zero) %s added to %s, not recorded there', EEG.etc.mffJoinNote, ...
+        strjoin(padded(p).labels, ', '), [pName pExt]);
+end
 fprintf('Load data: %s\n', EEG.etc.mffJoinNote);
+end
+
+% Gives every part of a join the same channel list in the same order, so they can be merged. Peripheral channels
+% (ECG etc.) can be missing from one part when they weren't recorded, and mffmatlabio's mff_importsignal also drops
+% an all-zero last PNS channel on import, so a part can come in with fewer channels than the others.
+% IN:  recs  = cell of EEG structs, one per .mff, in recording order (continuous data, chans x pnts)
+%      parts = cellstr of the matching .mff folders (same order), only used for the note
+% OUT: recs  = same structs, each now holding allLabels in the same order: the channel order of the part with the
+%              most channels, then any label only other parts have. A channel a part lacked is added as a row of
+%              zeros (same class as its data) with its chanlocs entry copied from the first part that has it;
+%              nbchan updated
+%      padded = struct array, one entry per part that got channels: .folder (the .mff), .labels (cellstr added)
+function [recs, padded] = padMissingChans(recs, parts)
+nRec = numel(recs);
+labelsPer = cellfun(@(r) {r.chanlocs.labels}, recs, 'UniformOutput', false);   % 1 x nRec cell of cellstr
+[~, iRef] = max(cellfun(@numel, labelsPer));
+allLabels = labelsPer{iRef};                       % reference order = the fullest part
+for k = 1:nRec
+    allLabels = [allLabels, setdiff(labelsPer{k}, allLabels, 'stable')]; %#ok<AGROW>
+end
+padded = struct('folder', {}, 'labels', {});
+for k = 1:nRec
+    missing = setdiff(allLabels, labelsPer{k}, 'stable');
+    for m = 1:numel(missing)
+        src = find(cellfun(@(L) any(strcmp(L, missing{m})), labelsPer), 1);   % first part that has it
+        srcLoc = recs{src}.chanlocs(strcmp(labelsPer{src}, missing{m}));
+        newLoc = recs{k}.chanlocs(end);            % template with this part's chanlocs fields
+        for f = fieldnames(newLoc)'
+            if isfield(srcLoc, f{1}), newLoc.(f{1}) = srcLoc.(f{1}); else, newLoc.(f{1}) = []; end
+        end
+        recs{k}.chanlocs(end + 1) = newLoc;
+        recs{k}.data(end + 1, :) = zeros(1, size(recs{k}.data, 2), 'like', recs{k}.data);
+    end
+    if ~isempty(missing)
+        padded(end + 1) = struct('folder', parts{k}, 'labels', {missing}); %#ok<AGROW>
+    end
+    [~, ord] = ismember(allLabels, {recs{k}.chanlocs.labels});   % row of each allLabels entry in this part
+    recs{k}.data = recs{k}.data(ord, :);
+    recs{k}.chanlocs = recs{k}.chanlocs(ord);
+    recs{k}.nbchan = numel(ord);
+end
 end

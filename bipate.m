@@ -1,7 +1,7 @@
 % bipate - Bespoke Integrative Preprocessing and Analysis Toolbox for EEG (BIPATE)
 % Author: James Barlow
 % Created: 09/01/2026
-% Last updated: 10/25/2026
+% Last updated: 11/25/2026
 %
 % Batch app for the hdEEG preprocessing pipeline. Add recordings ("sets") on the right, pick jobs on the
 % left and put them in order, choose an output folder, then Run batch. Every set goes through the jobs in
@@ -311,6 +311,9 @@ classdef bipate < handle
 
             for i = 1:n % build
                 e = obj.queue(i);
+                if obj.sameOpts && i > 1
+                    e.opts = obj.queue(1).opts;   % display only: row 1's options are what runSet uses for every set
+                end
                 r = i + 1;                                   % grid row (row 1 holds the headers)
                 %set name (full path on hover)
                 c = uilabel(obj.gSet, 'Text', [e.identity.fileName e.identity.inputFormat], 'Tag', 'setRow', ...
@@ -368,6 +371,8 @@ classdef bipate < handle
 
                 if obj.sameOpts && i > 1
                     capDD.Enable = 'off'; artDD.Enable = 'off';
+                    capDD.Tooltip = ['Uses row 1''s cap: ' capVal];
+                    artDD.Tooltip = 'Uses row 1''s artifact mode';
                 end
             end
             if obj.running   % nothing editable while a batch runs
@@ -387,6 +392,7 @@ classdef bipate < handle
             % queue(i).opts.recording.cap_type
             obj.queue(i).opts.recording.cap_type = src.Value;
             src.Tooltip = src.Value;
+            if i == 1 && obj.sameOpts, obj.refresh(); end   % rows 2+ show row 1's cap
         end
 
         function obj = onPptEdit(obj, i, src)
@@ -401,18 +407,32 @@ classdef bipate < handle
             % artifact-mode dropdown callback (row i): store src.Value in 
             % queue(i).opts.artifact.mode
             obj.queue(i).opts.artifact.mode = src.Value;
+            if i == 1 && obj.sameOpts, obj.refresh(); end   % rows 2+ show row 1's mode
         end
         function obj = onInfo(obj, i)
             % info button callback (row i): pop-up listing that entry's 
-            % identity, options and state
+            % identity, options and state. Options shown are the ones the run uses: row 1's when "Use row 1
+            % options for every set" is ticked (runSet), and the Settings > General ICA method when one is set
+            % (sessionCfg)
+            opts = obj.queue(i).opts;
+            optNote = '';
+            if obj.sameOpts && i > 1
+                opts = obj.queue(1).opts;
+                optNote = ' (row 1)';
+            end
+            icaName = char(opts.ica.method);
+            if isfield(obj.cfg, 'defaults') && isfield(obj.cfg.defaults, 'icaMethod') ...
+                    && strlength(string(obj.cfg.defaults.icaMethod)) > 0
+                icaName = [char(obj.cfg.defaults.icaMethod) ' (Settings)'];
+            end
             message = {['PPT ID: ' obj.queue(i).identity.pptID], ...
                 ['File: ' obj.queue(i).identity.filePath], ...
                 ['Time Point: ' obj.queue(i).identity.timePoint], ...
                 ['Input Format: ' obj.queue(i).identity.inputFormat], ...
                 ['Session: ' obj.queue(i).identity.sessionID], ...
-                ['Cap Type: ' obj.queue(i).opts.recording.cap_type], ...
-                ['Artifact Mode: ' obj.queue(i).opts.artifact.mode], ...
-                ['ICA: ' obj.queue(i).opts.ica.method], ...
+                ['Cap Type: ' char(opts.recording.cap_type) optNote], ...
+                ['Artifact Mode: ' char(opts.artifact.mode) optNote], ...
+                ['ICA: ' icaName], ...
                 ['Status: ' obj.queue(i).state.status], ...
                 ['Message: ' obj.queue(i).state.message], ...
                 ['Output Directory: ' obj.queue(i).state.outDir]};

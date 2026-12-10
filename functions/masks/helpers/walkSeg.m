@@ -2,7 +2,7 @@ function EEG = walkSeg(EEG, rules, cfg_full)
 
 % Author: James Barlow
 % Created: 08/27/2026
-% Last updated: 10/25/2026
+% Last updated: 11/24/2026
 
 % Resolves the segmentEEG rules into sample ranges, writes them to the seg mask (source 'segmentation'),
 % and optionally splits the recording into one .set per kept segment
@@ -16,6 +16,9 @@ function EEG = walkSeg(EEG, rules, cfg_full)
 %       cfg_full = configuration struct (sessionID, paths.data_out)
 
 % OUT:  EEG = EEG struct with EEG.masks.seg updated (full recording, even when split)
+%           EEG.etc.segmentationRules{n} = one entry per Segmentation round: .when (text), .keepOrCut,
+%               .specs (the rules as built, with anchor names), .rangesSec ([start end] s per resolved range,
+%               before clipping to the recording), .notApplied (count of rules/ranges skipped), .problems (text)
 %       files: <sessionID>_segmented.set, or <sessionID>_segment###.set per segment
 
 arguments
@@ -159,6 +162,12 @@ end
 if ~isempty(problems)   % say so on screen, not only in the command window
     uiwait(warndlg(cellstr(problems), 'Segmentation: some rules did nothing', 'modal'));
 end
+% record what was asked for and what it resolved to, so the cut can be checked/redone later
+if ~isfield(EEG.etc, 'segmentationRules') || ~iscell(EEG.etc.segmentationRules)
+    EEG.etc.segmentationRules = {};
+end
+EEG.etc.segmentationRules{end+1} = struct('when', string(datetime('now')), 'keepOrCut', rules.keepOrCut, ...
+    'specs', {rules.specs}, 'rangesSec', allRanges, 'notApplied', unpaired, 'problems', {problems});
 EEG = mask_addSeg(EEG, find(~keep), 'segmentation');
 
 % only worth asking when the cuts leave more than one kept stretch

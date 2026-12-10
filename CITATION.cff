@@ -8,8 +8,8 @@ authors:
     affiliation: "Department of Psychiatry and Department of Anesthesiology, University of Wisconsin-Madison"
     email: bipatecoding@gmail.com
     orcid: "https://orcid.org/0009-0008-9727-5508"
-version: 1.0.0
-date-released: 2026-10-26
+version: 1.0.1
+date-released: 2026-12-10
 license: MIT
 keywords:
   - EEG
